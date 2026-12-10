@@ -85,7 +85,7 @@
     hasCustomTrigger: () => Promise.resolve(!!localStorage.getItem("terralock_preview_trigger")),
     setPassword: (pwd, trigger) => {
       localStorage.setItem("terralock_preview_pwd", pwd);
-      localStorage.setItem("terralock_preview_trigger", trigger || "5152");
+      localStorage.setItem("terralock_preview_trigger", trigger || "");
       return Promise.resolve({ ok: true, msg: "密码已设置（预览模式）" });
     },
     checkTrigger: (value) => Promise.resolve(

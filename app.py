@@ -54,7 +54,6 @@ _LOG_LOCK = threading.Lock()
 _LOGGER = None
 _FAULT_FILE = None
 DPAPI_AVAILABLE = False
-_DEFAULT_TRIGGER = "5152"  # 兼容旧配置
 
 # 托盘全局引用
 _tray_icon = None
@@ -217,7 +216,6 @@ class AuthThrottle:
 # ============================================================
 
 class PasswordStore:
-    LEGACY_TRIGGER = "5152"
 
     def __init__(self) -> None:
         self.path = app_dir() / "config.json"
@@ -306,7 +304,7 @@ class PasswordStore:
                 return hmac.compare_digest(self._digest(value, salt), expected)
             except (ValueError, TypeError):
                 return False
-        return value == self.LEGACY_TRIGGER
+        return False
 
     def reset(self) -> bool:
         try:
