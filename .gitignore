@@ -1,12 +1,16 @@
 # Build artifacts
+build/
 build_v*/
+dist/
 dist_v*/
+spec/
 spec_v*/
 __pycache__/
 *.pyc
 *.pyd
 *.egg-info/
 .eggs/
+*.log
 
 # Config with credentials
 config.json
@@ -27,3 +31,15 @@ desktop.ini
 *.tmp
 *.bak*
 _build_*.py
+
+# Dev/debug scripts
+debug_smoke.py
+smoke_full.py
+
+# Screenshots / previews (not source)
+*-效果预览.png
+*-预览.png
+*-重置入口.png
+*预览*.png
+*-frontend-check.png
+*-稳定态*.png
