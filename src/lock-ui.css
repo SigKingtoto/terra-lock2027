@@ -1,0 +1,475 @@
+/* ============================================================
+ * TerraLock — 壁纸模式 + 锁屏界面
+ * 地球作为动态壁纸在背后持续旋转，锁屏控件保持克制、不遮挡主体
+ * ============================================================ */
+
+/* ---------- 1. 锁屏壁纸模式 ----------
+ * 保留原系统两侧的数据面板（世界目录 / 国家档案 / HUD 数据读数），
+ * 仅隐藏会与锁屏交互冲突的顶栏、缩放控件、提示与弹窗。
+ */
+.topbar,
+.scrim,
+#about-modal,
+.tooltip,
+.stage-msg,
+.modal,
+.hud.controls,
+.hud.hint,
+.hud.breadcrumb,
+.info-close {
+  display: none !important;
+}
+
+html, body {
+  overflow: hidden !important;
+  background: #02060b !important;
+}
+
+/* 顶栏隐藏后主区占满整屏；stage 交给 flex 自适应，
+   不能写死 100vw，否则加上左右两个定宽面板会撑破布局。 */
+.app, .main {
+  width: 100vw !important;
+  height: 100vh !important;
+  height: 100dvh !important;
+}
+.stage {
+  flex: 1 1 auto !important;
+  min-width: 0 !important;
+}
+
+/* 两侧数据面板：只读展示 —— 禁止点击，但允许滚轮浏览长列表与国家档案 */
+.sidebar,
+.info,
+.hud.sys-readout,
+.hud.legend,
+.hud.coord-readout {
+  pointer-events: none !important;
+}
+.sidebar .side-scroll,
+.info .info-body {
+  pointer-events: auto !important;
+}
+.sidebar a, .sidebar button, .sidebar input,
+.info a, .info button {
+  pointer-events: none !important;
+}
+
+/* 坐标读数移到主区顶部中间，避开底部居中的密码输入区 */
+.hud.coord-readout {
+  top: 14px;
+  bottom: auto;
+}
+
+/* 原 .app 带 z-index:1，会把内部元素锁在自己的层叠上下文里，
+   导致两侧面板与 HUD 读数被锁屏暗角压暗。解除后把它们提到暗角之上，
+   地球 canvas 仍留在下层接受压暗，保证时钟与表单的对比度。 */
+.app { z-index: auto !important; }
+#boot { z-index: 20000 !important; }
+.sidebar,
+.info,
+.hud.sys-readout,
+.hud.legend,
+.hud.coord-readout {
+  z-index: 10000 !important;
+}
+.hud.sys-readout *,
+.hud.legend *,
+.hud.coord-readout * {
+  pointer-events: none !important;
+}
+
+/* 锁屏时禁止与地图交互，但地球仍在后台自动旋转 */
+#map {
+  pointer-events: none !important;
+  cursor: default !important;
+}
+
+/* 让球体在画面中更饱满、更居中 */
+.stage {
+  background: radial-gradient(circle at 50% 46%, rgba(15, 58, 78, 0.28), transparent 62%) !important;
+}
+
+/* ---------- 2. 锁屏层 ---------- */
+#lock-ui {
+  position: fixed;
+  inset: 0;
+  z-index: 9998;
+  /* 锁屏层必须接收鼠标事件，否则密码框/按钮只能靠 Tab 聚焦 */
+  pointer-events: auto;
+  opacity: 0;
+  transition: opacity 1s ease;
+  font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+  color: #d9f2f8;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+#lock-ui.ready {
+  opacity: 1;
+}
+
+/* 四周暗角：压低边缘亮度，保证文字可读，但不遮挡中央地球 */
+.lock-vignette {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  /* 只覆盖中央地球区域（左右分别让出侧栏与档案面板宽度），
+     避免把两侧的数据信息一起压暗。 */
+  left: 300px;
+  right: 368px;
+  background:
+    linear-gradient(180deg, rgba(2,6,11,0.88) 0%, rgba(2,6,11,0.34) 15%, rgba(2,6,11,0) 33%),
+    linear-gradient(0deg, rgba(2,6,11,0.95) 0%, rgba(2,6,11,0.84) 18%, rgba(2,6,11,0.42) 34%, rgba(2,6,11,0) 50%);
+  pointer-events: none;
+}
+
+/* ---------- 3. 顶部时钟 ---------- */
+.lock-top {
+  position: absolute;
+  top: clamp(36px, 8vh, 96px);
+  left: 0;
+  right: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  pointer-events: none;
+}
+
+/* 军用仪表 / 标牌风格：DIN 窄体 + 重字重 + 等宽数字，
+   全部为系统自带字体，离线包无需任何外部字体文件。 */
+.lock-clock {
+  font-family: "Bahnschrift SemiCondensed", "Bahnschrift", "DIN Alternate",
+               "DIN Condensed", "Agency FB", "Cascadia Mono", "Consolas",
+               "Courier New", monospace;
+  font-size: clamp(58px, 9.2vw, 120px);
+  font-weight: 700;
+  font-stretch: condensed;
+  letter-spacing: 0.06em;
+  line-height: 1;
+  color: rgba(226, 248, 252, 0.96);
+  text-shadow:
+    0 0 32px rgba(69, 230, 255, 0.20),
+    0 2px 0 rgba(2, 6, 11, 0.55);
+  font-variant-numeric: tabular-nums lining-nums;
+  -webkit-font-smoothing: antialiased;
+}
+
+.lock-date {
+  font-family: "Bahnschrift SemiCondensed", "Bahnschrift", "DIN Alternate",
+               "Cascadia Mono", "Consolas", "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-size: clamp(12px, 1.35vw, 16px);
+  font-weight: 500;
+  letter-spacing: 0.2em;
+  color: rgba(154, 190, 200, 0.82);
+  font-variant-numeric: tabular-nums;
+}
+
+.lock-brand {
+  margin-top: 14px;
+  font-family: "Bahnschrift SemiCondensed", "DIN Alternate", "Arial Narrow", sans-serif;
+  font-size: 10px;
+  letter-spacing: 0.52em;
+  color: rgba(69, 230, 255, 0.28);
+}
+
+/* ---------- 4. 底部解锁区 ---------- */
+.lock-bottom {
+  position: absolute;
+  bottom: clamp(22px, 4.5vh, 56px);
+  left: 0;
+  right: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+/* 所有可交互控件显式开启命中，避免继承链上任何一层把它关掉 */
+.lock-label,
+.lock-form,
+.lock-field,
+.lock-input,
+.lock-eye,
+.lock-btn,
+.lock-msg,
+.lock-foot,
+.lock-link,
+.lock-post-reset {
+  pointer-events: auto;
+}
+
+.lock-label {
+  font-size: 12px;
+  font-weight: 300;
+  letter-spacing: 0.18em;
+  color: rgba(126, 154, 166, 0.72);
+  min-height: 18px;
+}
+
+/* 表单 */
+.lock-form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.lock-setup-form {
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* 密码框 + 小眼睛：眼睛绝对定位在输入框内侧右端 */
+.lock-field {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.lock-field .lock-input {
+  padding-right: 44px;
+}
+
+.lock-eye {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 36px;
+  height: 36px;
+  display: grid;
+  place-items: center;
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  color: rgba(126, 154, 166, 0.75);
+  cursor: pointer;
+  transition: color 0.2s ease, background 0.2s ease;
+}
+.lock-eye:hover {
+  color: #9af7ff;
+  background: rgba(69, 230, 255, 0.1);
+}
+.lock-eye:focus-visible {
+  outline: 1px solid rgba(69, 230, 255, 0.6);
+  outline-offset: -2px;
+}
+.lock-eye svg {
+  width: 19px;
+  height: 19px;
+}
+/* 默认显示闭眼图标（密码隐藏）；点开后显示睁眼图标 */
+.lock-eye .eye-open { display: none; }
+.lock-eye.is-visible .eye-open { display: block; }
+.lock-eye.is-visible .eye-off { display: none; }
+
+.lock-input {
+  background: rgba(2, 10, 17, 0.8);
+  border: 1px solid rgba(96, 214, 245, 0.22);
+  border-radius: 8px;
+  padding: 11px 18px;
+  color: #d9f2f8;
+  font-family: "Cascadia Mono", "SF Mono", "Menlo", monospace;
+  font-size: 15px;
+  letter-spacing: 0.18em;
+  width: 232px;
+  outline: none;
+  transition: border-color 0.3s ease, box-shadow 0.3s ease;
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+}
+
+.lock-input-wide {
+  width: 300px;
+}
+
+.lock-input:focus {
+  border-color: rgba(69, 230, 255, 0.5);
+  box-shadow: 0 0 24px rgba(69, 230, 255, 0.12);
+}
+
+.lock-input::placeholder {
+  color: rgba(126, 154, 166, 0.6);
+  font-family: "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-size: 12px;
+  letter-spacing: 0.05em;
+}
+
+.lock-btn {
+  background: rgba(69, 230, 255, 0.08);
+  border: 1px solid rgba(96, 214, 245, 0.24);
+  border-radius: 8px;
+  padding: 11px 16px;
+  color: rgba(154, 247, 255, 0.9);
+  cursor: pointer;
+  transition: all 0.25s ease;
+  display: grid;
+  place-items: center;
+  font-size: 13px;
+  letter-spacing: 0.1em;
+}
+
+.lock-btn:hover {
+  background: rgba(69, 230, 255, 0.16);
+  border-color: rgba(69, 230, 255, 0.45);
+  color: #9af7ff;
+}
+
+.lock-btn:active {
+  transform: scale(0.96);
+}
+
+.lock-btn.wide {
+  width: 232px;
+  padding: 11px 0;
+}
+
+/* 状态提示 */
+.lock-msg {
+  font-size: 12px;
+  min-height: 18px;
+  letter-spacing: 0.08em;
+  color: rgba(126, 154, 166, 0.7);
+  transition: color 0.3s ease;
+}
+
+.lock-msg.error { color: #ff8a8a; }
+.lock-msg.success { color: #5dffb0; }
+
+/* 密码策略提示（P1-3） */
+.lock-hint {
+  text-align: center;
+  font-size: 10px;
+  letter-spacing: 0.05em;
+  color: rgba(150, 150, 150, 0.6);
+  margin-top: 4px;
+  min-height: 14px;
+  transition: color 0.3s;
+}
+.lock-hint.error { color: rgba(255, 100, 100, 0.8) !important; }
+
+/* 底部说明 */
+.lock-foot {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin-top: 10px;
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  color: rgba(85, 112, 124, 0.55);
+}
+
+.lock-foot .sep {
+  color: rgba(69, 230, 255, 0.2);
+}
+
+.lock-link {
+  background: none;
+  border: 0;
+  padding: 0;
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  color: rgba(126, 154, 166, 0.6);
+  cursor: pointer;
+  pointer-events: auto;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.lock-link:hover {
+  color: rgba(154, 247, 255, 0.9);
+}
+
+/* 忘记密码清除后：直接解锁 / 重新设置 的二选一区块 */
+.lock-post-reset {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+.post-reset-tip {
+  font-size: 12px;
+  letter-spacing: 0.08em;
+  color: rgba(126, 154, 166, 0.85);
+}
+.post-reset-actions {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+}
+/* 直接解锁为主操作，突出显示 */
+#direct-unlock-btn {
+  background: rgba(69, 230, 255, 0.16);
+  border-color: rgba(69, 230, 255, 0.5);
+  color: #9af7ff;
+  padding: 11px 24px;
+}
+
+/* 右下角状态标识 */
+.lock-status-corner {
+  position: absolute;
+  /* 移到主区左上角，避开右侧国家档案面板 */
+  left: 322px;
+  top: 18px;
+  font-family: "Cascadia Mono", "SF Mono", monospace;
+  font-size: 9px;
+  letter-spacing: 0.18em;
+  color: rgba(85, 112, 124, 0.45);
+  pointer-events: none;
+}
+
+.lock-status-corner::before {
+  content: "";
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  margin-right: 8px;
+  border-radius: 50%;
+  background: rgba(93, 255, 176, 0.75);
+  box-shadow: 0 0 8px rgba(93, 255, 176, 0.6);
+  vertical-align: middle;
+}
+
+/* 小字号文字叠在亮色地球上时，用极轻的暗色描边保证可读性 */
+.lock-date,
+.lock-brand,
+.lock-label,
+.lock-msg,
+.lock-foot {
+  text-shadow: 0 1px 8px rgba(2, 6, 11, 0.92), 0 0 3px rgba(2, 6, 11, 0.85);
+}
+.lock-brand {
+  color: rgba(69, 230, 255, 0.45);
+}
+
+/* ---------- 5. 动效 ---------- */
+@keyframes lockShake {
+  0%, 100% { transform: translateX(0); }
+  15% { transform: translateX(-9px); }
+  30% { transform: translateX(9px); }
+  45% { transform: translateX(-5px); }
+  60% { transform: translateX(5px); }
+  75% { transform: translateX(-2px); }
+}
+
+.shake {
+  animation: lockShake 0.4s ease;
+}
+
+@keyframes clockBreath {
+  0%, 100% { opacity: 0.9; }
+  50% { opacity: 1; }
+}
+
+#lock-ui.ready .lock-clock {
+  animation: clockBreath 6s ease-in-out infinite;
+}
+
+/* 解锁成功：整体淡出 */
+#lock-ui.unlocking {
+  opacity: 0;
+  transition: opacity 0.7s ease;
+}
+
+[hidden] {
+  display: none !important;
+}

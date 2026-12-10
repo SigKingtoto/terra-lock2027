@@ -1,0 +1,29 @@
+# Build artifacts
+build_v*/
+dist_v*/
+spec_v*/
+__pycache__/
+*.pyc
+*.pyd
+*.egg-info/
+.eggs/
+
+# Config with credentials
+config.json
+terralock.log
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Temp
+*.tmp
+*.bak*
+_build_*.py
