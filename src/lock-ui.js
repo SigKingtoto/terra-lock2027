@@ -26,6 +26,9 @@
   let busy = false;
   let triggerCheckSeq = 0;   // 异步校验竞态保护：只认最后一次输入
   let emergencyMode = false; // 应急退出认证态：输入框用于校验管理触发码
+  let backMode = false;      // 返回桌面认证态：输入框用于校验触发码后回桌面
+  let idleTimer = null;      // 自动空闲锁屏 timer
+  let idleSeconds = 0;       // 前端空闲秒数（实时更新显示）
 
   /* ---------- 时钟 ---------- */
   function startClock() {
@@ -41,11 +44,60 @@
     setInterval(tick, 1000);
   }
 
+  /* ---------- 自动空闲锁屏 ---------- */
+  function startIdleTimer() {
+    const idleEl = $("#idle-timer");
+    const checkIdle = async () => {
+      if (busy || emergencyMode || backMode) return;
+      try {
+        const r = await currentApi().checkAutoRelock();
+        if (r.ok) {
+          idleSeconds = r.idle || 0;
+          const threshold = (r.threshold || 5) * 60;
+          if (idleEl) {
+            if (r.auto_relock) {
+              idleEl.textContent = "检测到空闲超时，正在返回桌面…";
+              idleEl.className = "lock-msg lock-msg error";
+            } else {
+              const mins = Math.floor(idleSeconds / 60);
+              const secs = idleSeconds % 60;
+              idleEl.textContent = `空闲 ${mins}:${String(secs).padStart(2, "0")} · ${threshold - idleSeconds}s 后自动锁屏`;
+              idleEl.className = "lock-msg";
+            }
+          }
+        }
+      } catch (_) {}
+    };
+    checkIdle();
+    idleTimer = setInterval(checkIdle, IDLE_REPORT_INTERVAL * 1000);
+  }
+
+  function resetIdleTimer() {
+    if (idleTimer) clearInterval(idleTimer);
+    idleTimer = null;
+    idleSeconds = 0;
+    const idleEl = $("#idle-timer");
+    if (idleEl) idleEl.textContent = "";
+  }
+
   /* ---------- 状态提示 ---------- */
   function msg(text, kind) {
     const el = $("#lock-msg");
     el.textContent = text || "";
     el.className = "lock-msg" + (kind ? " " + kind : "");
+  }
+
+  function updateAttemptCount(count) {
+    const el = $("#attempt-count");
+    if (!el) return;
+    if (count <= 0) {
+      el.textContent = "";
+      el.className = "lock-msg";
+    } else {
+      const remaining = 5 - count;
+      el.textContent = `错误 ${count}/5${remaining > 0 ? ` · 再错 ${remaining} 次锁定` : ""}`;
+      el.className = "lock-msg" + (count >= 3 ? " error" : "");
+    }
   }
 
   function shake() {
@@ -106,7 +158,13 @@
       localStorage.getItem("terralock_preview_trigger") === trigger
         ? { ok: true, msg: "认证通过" } : { ok: false, msg: "触发码错误" }
     ),
+    abandonLock: (trigger) => Promise.resolve(
+      localStorage.getItem("terralock_preview_trigger") === trigger
+        ? { ok: true, msg: "已返回桌面" } : { ok: false, msg: "触发码错误" }
+    ),
     cancelEmergency: () => Promise.resolve({ ok: true }),
+    reportActivity: () => Promise.resolve({ ok: true }),
+    checkAutoRelock: () => Promise.resolve({ ok: true, auto_relock: false, idle: 0 }),
     pollCommands: () => Promise.resolve([]),
     appInfo: () => Promise.resolve({ version: "预览模式", mode: "browser" })
   };
@@ -118,6 +176,9 @@
     checkTrigger: (value) => window.pywebview.api.check_trigger(value),
     verifyPassword: (pwd) => window.pywebview.api.verify_password(pwd),
     verifyEmergency: (trigger) => window.pywebview.api.verify_emergency(trigger),
+    abandonLock: (trigger) => window.pywebview.api.abandon_lock(trigger),
+    reportActivity: () => window.pywebview.api.report_activity(),
+    checkAutoRelock: () => window.pywebview.api.check_auto_relock(),
     resetPassword: () => window.pywebview.api.reset_password(),
     directUnlock: () => window.pywebview.api.direct_unlock(),
     pollCommands: () => window.pywebview.api.poll_commands(),
@@ -205,7 +266,10 @@
 
   function showUnlock() {
     emergencyMode = false;
+    backMode = false;
     clearCooldown();
+    failedAttempts = 0;
+    updateAttemptCount(0);
     hideResetEntry();
     hidePostReset();
     $("#setup-form").hidden = true;
@@ -231,6 +295,21 @@
     setTimeout(() => input.focus(), 100);
   }
 
+  function showBackAuth() {
+    backMode = true;
+    clearCooldown();
+    hideResetEntry();
+    hidePostReset();
+    $("#setup-form").hidden = true;
+    $("#unlock-form").hidden = false;
+    $("#lock-label").textContent = "返回桌面 · 需管理触发码认证";
+    $("#unlock-pwd").placeholder = "输入管理触发码";
+    msg("输入管理触发码确认返回桌面 · 按 Esc 取消", "error");
+    const input = $("#unlock-pwd");
+    input.value = "";
+    setTimeout(() => input.focus(), 100);
+  }
+
   // 忘记密码清除成功后：不再强制重新设置，改为二选一
   function showPostReset() {
     emergencyMode = false;
@@ -249,7 +328,7 @@
     // 线程反复做 PBKDF2 并打满探测限流，既拖慢界面又易误触入口。
     let triggerDebounce = null;
     $("#unlock-pwd").addEventListener("input", (e) => {
-      if (emergencyMode) return;
+      if (emergencyMode || backMode) return;
       const value = e.target.value;
       if (triggerDebounce) clearTimeout(triggerDebounce);
       triggerDebounce = setTimeout(() => {
@@ -258,10 +337,14 @@
       }, 180);
     });
 
-    // Esc 取消应急认证态，回到正常解锁
+    // Esc 取消应急认证 / 返回桌面认证态，回到正常解锁
     document.addEventListener("keydown", (e) => {
-      if (e.key === "Escape" && emergencyMode && !busy) {
+      if (e.key === "Escape" && (emergencyMode || backMode) && !busy) {
         showUnlock();
+      }
+      // 任何键盘活动都上报，重置 idle timer
+      if (!busy && currentApi().reportActivity) {
+        try { currentApi().reportActivity(); } catch (_) {}
       }
     });
 
@@ -355,6 +438,32 @@
         return;
       }
 
+      // 返回桌面认证分支：校验触发码后隐藏锁屏回到桌面
+      if (backMode) {
+        busy = true;
+        try {
+          const r = await currentApi().abandonLock(pwd);
+          if (r.ok) {
+            msg("认证通过，正在返回桌面…", "success");
+            input.disabled = true;
+          } else {
+            failedAttempts++;
+            input.value = "";
+            shake();
+            if (r.locked) {
+              startCooldown(r.remain || 1, "尝试过于频繁，请 ");
+            } else {
+              msg(`${r.msg || "触发码错误"}（${failedAttempts}） · 按 Esc 取消`, "error");
+            }
+            busy = false;
+          }
+        } catch (err) {
+          msg("无法连接应用外壳：" + err, "error");
+          busy = false;
+        }
+        return;
+      }
+
       // 管理触发码只用于打开重置入口，不参与密码验证、不计入失败次数
       if (await consumeTrigger(pwd)) return;
 
@@ -370,6 +479,7 @@
           failedAttempts++;
           input.value = "";
           shake();
+          updateAttemptCount(failedAttempts); // 更新错误次数显示
           if (r.locked) {
             // 服务端已锁定：显示权威倒计时，前端不再自行决定锁定策略
             startCooldown(r.remain || 1, "尝试过于频繁，请 ");
@@ -441,6 +551,16 @@
 
     // 密码清除后：重新设置密码
     $("#resetup-btn").addEventListener("click", () => showSetup());
+
+    // 返回桌面兜底：锁屏卡死 / 提交失败 / 不想继续锁屏时，
+    // 验证管理触发码后隐藏锁屏回到桌面（程序继续后台运行）
+    $("#back-btn").addEventListener("click", () => {
+      if (busy) return;
+      if (!busy && currentApi().reportActivity) {
+        try { currentApi().reportActivity(); } catch (_) {}
+      }
+      showBackAuth();
+    });
   }
 
   /* ---------- Ctrl+L 唤回时由 Python 调用，复位到解锁界面 ---------- */
@@ -456,7 +576,9 @@
       btn.setAttribute("aria-label", "显示密码");
     });
     failedAttempts = 0;
+    updateAttemptCount(0);
     busy = false;
+    resetIdleTimer();
     showUnlock();
   };
 
@@ -477,6 +599,14 @@
     } else if (cmd.cmd === "relock") {
       setRotate(true);
       if (window.__terraRelock) window.__terraRelock();
+    } else if (cmd.cmd === "autoRelock") {
+      // 自动锁屏触发：自动进入倒计时动画，然后回到解锁界面
+      if (window.__terraRelock) window.__terraRelock();
+      const idleEl = $("#idle-timer");
+      if (idleEl) {
+        idleEl.textContent = `空闲超时自动锁屏 · ${idleSeconds}s`;
+        idleEl.className = "lock-msg lock-msg error";
+      }
     } else if (cmd.cmd === "forceSetup") {
       // 密码已被清除：唤回锁屏时引导重新设置，不停在无法通过的解锁界面
       showSetup();
@@ -494,6 +624,19 @@
 
   function startCommandPolling() {
     setInterval(pollOnce, 250);
+  }
+
+  /* ---------- 全局活动监听（鼠标/键盘活动都重置 idle timer） ---------- */
+  function bindGlobalActivity() {
+    let debounceTimer = null;
+    document.addEventListener("mousemove", () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => {
+        if (!busy && currentApi().reportActivity) {
+          try { currentApi().reportActivity(); } catch (_) {}
+        }
+      }, 2000); // 2 秒去抖
+    });
   }
 
   /* ---------- 淡入（等地球引擎就绪） ---------- */
@@ -516,8 +659,10 @@
     startClock();
     bindEyeToggles();
     bindForms();
+    bindGlobalActivity();
     reveal();
     startCommandPolling();
+    startIdleTimer();
 
     try {
       const info = await currentApi().appInfo();

@@ -306,16 +306,9 @@
       </div>
     </div>
 
-    <!-- 忘记密码：清除原密码后的下一步选择（默认隐藏，由 lock-ui.js 显示） -->
-    <div id="post-reset" class="lock-post-reset" hidden>
-      <div class="post-reset-tip">原密码已清除 · 请选择下一步</div>
-      <div class="post-reset-actions">
-        <button type="button" class="lock-btn" id="direct-unlock-btn">直接进入桌面</button>
-        <button type="button" class="lock-link" id="resetup-btn">重新设置密码</button>
-      </div>
-    </div>
-
     <div class="lock-msg" id="lock-msg"></div>
+    <div class="lock-msg" id="idle-timer"></div>
+    <div class="lock-msg" id="attempt-count"></div>
     <div class="lock-hint" id="unlock-hint"></div>
 
     <div class="lock-foot">
@@ -323,6 +316,9 @@
       <!-- 重置入口默认隐藏：仅在密码框输入管理暗号后由 lock-ui.js 显示 -->
       <span class="sep" id="reset-sep" hidden>&middot;</span>
       <button type="button" class="lock-link" id="reset-btn" hidden>忘记密码</button>
+      <!-- 返回桌面兜底：锁屏卡死/不想继续锁屏时，验证触发码后回桌面 -->
+      <span class="sep">&middot;</span>
+      <button type="button" class="lock-link" id="back-btn">返回桌面</button>
     </div>
   </div>
 

@@ -40,7 +40,7 @@ from pathlib import Path
 import webview
 
 APP_NAME = "TerraLock"
-APP_VERSION = "2.0.0"
+APP_VERSION = "2.2.0"
 PBKDF2_ROUNDS = 120_000
 MUTEX_NAME = "Local\\TerraLock_SingleInstance_v1"
 RELOCK_EVENT = "Local\\TerraLock_RelockEvent_v1"
@@ -49,6 +49,8 @@ AUTH_BASE_LOCK = 10
 AUTH_MAX_LOCK = 300
 MIN_PASSWORD_LEN = 6
 MIN_TRIGGER_LEN = 4
+AUTO_IDLE_MINUTES = 5  # 自动空闲锁屏：5 分钟无操作自动触发
+IDLE_REPORT_INTERVAL = 10  # 前端 idle 上报间隔（秒）
 
 _LOG_LOCK = threading.Lock()
 _LOGGER = None
@@ -352,7 +354,12 @@ class WindowController:
         self._u = u
         self._title = title
         self._hwnd = None
+        self._window = None  # pywebview window 对象（优先用它，避免按标题查找失效）
         self._lock = threading.RLock()
+
+    def bind_window(self, window) -> None:
+        """绑定 pywebview window 对象，show/hide 优先走它，FindWindowW 作兜底。"""
+        self._window = window
 
     def _find(self):
         try:
@@ -368,6 +375,14 @@ class WindowController:
 
     def hide(self) -> bool:
         with self._lock:
+            # 优先用 pywebview window 对象（不依赖按标题查找窗口句柄）
+            if self._window is not None:
+                try:
+                    self._window.hide()
+                    log("window hidden (pywebview)")
+                    return True
+                except Exception as err:
+                    log(f"window hide via pywebview failed: {err!r}")
             try:
                 hwnd = self._find()
                 if not hwnd:
@@ -381,6 +396,15 @@ class WindowController:
 
     def show(self) -> bool:
         with self._lock:
+            # 优先用 pywebview window 对象
+            if self._window is not None:
+                try:
+                    self._window.show()
+                    self._window.restore()
+                    log("window shown (pywebview)")
+                    return True
+                except Exception as err:
+                    log(f"window show via pywebview failed: {err!r}")
             try:
                 hwnd = self._find()
                 if not hwnd:
@@ -622,6 +646,10 @@ class Api:
         self._reset_authorized = False
         # P2-2: 可自定义锁屏热键（默认 Ctrl+L，VK_L=76）
         self._lock_hotkey = (0x11, 0x4C)  # (Control, L)
+        # 自动空闲锁屏状态
+        self._idle_seconds = 0
+        self._last_activity = time.time()
+        self._idle_lock = threading.Lock()
 
     def app_info(self):
         return {"version": APP_VERSION, "mode": "desktop", "name": APP_NAME}
@@ -717,6 +745,27 @@ class Api:
             log("emergency exit requested")
         return {"ok": True}
 
+    def abandon_lock(self, trigger):
+        """「返回桌面」兜底：验证管理触发码后，隐藏锁屏窗口回到桌面。
+        程序保持后台运行，之后仍可通过 Ctrl+L 再次锁屏。
+        用于处理锁屏卡死 / 提交失败 / 不想继续锁屏的场景。"""
+        ok0, msg0 = self._tamper_guard()
+        if not ok0:
+            return {"ok": False, "msg": msg0}
+        allowed, remain = self.throttle.check()
+        if not allowed:
+            return {"ok": False, "msg": f"尝试过于频繁，请 {remain} 秒后再试", "locked": True, "remain": remain}
+        if not isinstance(trigger, str) or not trigger:
+            return {"ok": False, "msg": "输入无效"}
+        if not self.store.check_trigger(trigger):
+            self.throttle.fail()
+            return {"ok": False, "msg": "触发码错误"}
+        self.throttle.succeed()
+        log("abandon lock authorized -> returning to desktop")
+        self.commands.push("pauseRotate")
+        self._schedule_hide()
+        return {"ok": True, "msg": "已返回桌面"}
+
     def reset_password(self):
         ok0, msg0 = self._tamper_guard()
         if not ok0:
@@ -744,6 +793,29 @@ class Api:
 
     def poll_commands(self):
         return self.commands.drain()
+
+    def report_activity(self):
+        """前端活动上报：用户操作键盘/鼠标时调用"""
+        with self._idle_lock:
+            self._last_activity = time.time()
+
+    def get_idle_seconds(self):
+        """获取当前空闲秒数"""
+        with self._idle_lock:
+            return int(time.time() - self._last_activity)
+
+    def check_auto_relock(self):
+        """检查是否触发自动锁屏，是则触发"""
+        idle = self.get_idle_seconds()
+        with self._idle_lock:
+            self._idle_seconds = idle
+        if idle >= AUTO_IDLE_MINUTES * 60:
+            log(f"auto relock triggered: {idle}s idle")
+            self.commands.push("autoRelock")
+            self._last_activity = time.time()
+            self._idle_seconds = 0
+            return {"ok": True, "auto_relock": True, "idle": idle}
+        return {"ok": True, "auto_relock": False, "idle": idle, "threshold": AUTO_IDLE_MINUTES}
 
     def relock(self):
         with self._relock_lock:
@@ -1006,6 +1078,7 @@ def run() -> None:
         text_select=False,
     )
     api.window = window
+    controller.bind_window(window)
     _STATE.update(window=window, locker=locker, api=api, controller=controller)
 
     locker.start()
@@ -1015,16 +1088,31 @@ def run() -> None:
     # P1-1: 关闭 GPU / 收紧安全设置
     webview.settings["ALLOW_FILE_URLS"] = False
     webview.settings["ALLOW_DOWNLOADS"] = False
-    # private_mode 在 webview.start() 而非 create_window()
+
+    # 根因修复：为 WebView2 指定独立、随程序走的数据目录，
+    # 避免与其他程序（或桌面旧版）共用 AppData\Roaming\pywebview，
+    # 从而杜绝「找不到窗口句柄」导致锁屏卡死、只能开关机的问题。
+    user_data_dir = app_dir() / "user-data"
+    try:
+        user_data_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as err:
+        log(f"user-data dir create failed, fallback to default: {err!r}")
+        user_data_dir = None
 
     try:
-        webview.start(gui="edgechromium", debug=False)
+        webview.start(
+            gui="edgechromium",
+            debug=False,
+            private_mode=True,
+            storage_path=str(user_data_dir) if user_data_dir else None,
+        )
     except BaseException as err:
         detail = f"{err!r}\n{traceback.format_exc()}"
         log("webview.start error:\n" + detail)
         show_error_box("TerraLock 运行时错误", str(err))
     finally:
         locker.stop()
+        _kill_webview_processes()
         log("=== application exit ===")
 
 
@@ -1039,12 +1127,28 @@ def main() -> None:
         show_error_box("TerraLock 启动失败", str(exc))
 
 
+def _kill_webview_processes() -> None:
+    """强制终止所有 TerraLock 相关的 msedgewebview2.exe 子进程，避免退出残留"""
+    try:
+        import subprocess
+        subprocess.run(
+            ["taskkill", "/F", "/IM", "msedgewebview2.exe", "/FI", f"WINDOWTITLE eq {APP_NAME}"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=3,
+        )
+    except Exception:
+        pass
+
+
 def _do_exit() -> None:
     log("authenticated exit")
     try:
         _STATE.get("locker") and _STATE["locker"].stop()
     except Exception:
         pass
+    # 根因修复：彻底清理 WebView2 浏览器子进程，避免退出后残留导致多进程冲突
+    _kill_webview_processes()
     threading.Timer(0.3, lambda: os._exit(0)).start()
 
 
