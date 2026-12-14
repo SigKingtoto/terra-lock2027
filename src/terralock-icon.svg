@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0a1628"/>
+      <stop offset="100%" stop-color="#02060b"/>
+    </linearGradient>
+    <linearGradient id="globe" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#45e6ff"/>
+      <stop offset="100%" stop-color="#0d94a8"/>
+    </linearGradient>
+    <filter id="glow">
+      <feGaussianBlur stdDeviation="1.5" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+  
+  <!-- 背景圆角矩形 -->
+  <rect width="64" height="64" rx="14" fill="url(#bg)"/>
+  
+  <!-- 地球轮廓 -->
+  <circle cx="28" cy="28" r="18" fill="none" stroke="url(#globe)" stroke-width="1.8" filter="url(#glow)"/>
+  
+  <!-- 经线 -->
+  <ellipse cx="28" cy="28" rx="8" ry="18" fill="none" stroke="url(#globe)" stroke-width="1" opacity="0.6"/>
+  <ellipse cx="28" cy="28" rx="18" ry="8" fill="none" stroke="url(#globe)" stroke-width="1" opacity="0.6"/>
+  <path d="M10 28h36" stroke="url(#globe)" stroke-width="1" opacity="0.6"/>
+  
+  <!-- 锁图标（叠加在地球右下） -->
+  <g transform="translate(32, 32)">
+    <!-- 锁身 -->
+    <rect x="-7" y="-2" width="14" height="11" rx="2" fill="#45e6ff" opacity="0.9"/>
+    <!-- 锁钩 -->
+    <path d="M-4,-2 L-4,-6 A4,4 0 0,1 4,-6 L4,-2" fill="none" stroke="#45e6ff" stroke-width="1.8" stroke-linecap="round"/>
+    <!-- 锁孔 -->
+    <circle cx="0" cy="3.5" r="1.5" fill="#02060b"/>
+  </g>
+  
+  <!-- 光晕装饰 -->
+  <circle cx="48" cy="16" r="2" fill="#9af7ff" opacity="0.4"/>
+  <circle cx="14" cy="42" r="1.2" fill="#9af7ff" opacity="0.3"/>
+</svg>

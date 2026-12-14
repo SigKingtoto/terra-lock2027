@@ -40,7 +40,7 @@ from pathlib import Path
 import webview
 
 APP_NAME = "TerraLock"
-APP_VERSION = "2.2.0"
+APP_VERSION = "2.3.0"
 PBKDF2_ROUNDS = 120_000
 MUTEX_NAME = "Local\\TerraLock_SingleInstance_v1"
 RELOCK_EVENT = "Local\\TerraLock_RelockEvent_v1"
@@ -1000,26 +1000,305 @@ def show_webview2_warning():
 
 
 # ============================================================
-# 托盘图标（P0-2）
+# 托盘图标 + 窗口图标（纯 Win32 API，无第三方依赖）
 # ============================================================
 
-_TRAY_ACTIONS = {"unlock": None, "pause": None, "exit": None}
+_tray_icon = None
+_tray_lock = threading.Lock()
 
 
-def _tray_on_click(action):
-    def wrapper(icon, menu_item=None):
-        _TRAY_ACTIONS[action] = time.time()
-        icon.display_tooltip = f"TerraLock - {action}"
-    return wrapper
+# NID 结构体定义（模块级别，避免 immutable 错误）
+class __NOTIFY_ICON_DATA(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD),
+        ("hwnd", wintypes.HWND),
+        ("uId", ctypes.c_uint),
+        ("uFlags", wintypes.UINT),
+        ("uCallbackMessage", wintypes.UINT),
+        ("hIcon", wintypes.HICON),
+        ("szTip", ctypes.c_char * 128),
+        ("dwState", wintypes.DWORD),
+        ("dwStateMask", wintypes.DWORD),
+        ("szInfo", ctypes.c_char * 256),
+        ("uVersion", wintypes.UINT),
+        ("szInfoTitle", ctypes.c_char * 64),
+        ("dwInfoFlags", wintypes.DWORD),
+        ("guidItem", ctypes.c_char * 16),
+        ("hIcon2", wintypes.HICON),
+    ]
 
 
-def _show_tray_tooltip(msg):
-    """短暂显示系统托盘提示"""
+def _setup_window_icon(window) -> None:
+    """设置 pywebview 窗口图标（任务栏图标）"""
     try:
-        # 使用 MessageBox 显示 2 秒后自动消失的提示（简化版）
-        show_error_box("TerraLock", msg)
-    except Exception:
-        pass
+        icon_path = resource_dir() / "TerraLock.ico"
+        if icon_path.exists():
+            try:
+                import ctypes
+                from ctypes import wintypes
+                user32 = ctypes.windll.user32
+                IMAGE_ICON = 1
+                LR_LOADFROMFILE = 0x00000010
+                hwnd = window.handle if hasattr(window, 'handle') else None
+                if hwnd:
+                    # 加载图标
+                    icon = user32.LoadImageW(
+                        0, str(icon_path),
+                        IMAGE_ICON, 0, 0, LR_LOADFROMFILE
+                    )
+                    if icon:
+                        # 发送 WM_SETICON 消息
+                        WM_SETICON = 0x0080
+                        user32.SendMessageW(hwnd, WM_SETICON, 0, icon)  # 大图标
+                        user32.SendMessageW(hwnd, WM_SETICON, 1, icon)  # 小图标
+                        log(f"window icon set from {icon_path}")
+            except Exception as err:
+                log(f"set window icon failed (non-fatal): {err!r}")
+    except Exception as err:
+        log(f"window icon setup error: {err!r}")
+
+
+def _on_tray_callback(icon, message, menu_item, x, y):
+    """托盘菜单回调"""
+    global _tray_icon
+    if message == 0x0005:  # WM_RBUTTONUP = 0x0005
+        # 右键点击，显示菜单
+        try:
+            import ctypes
+            from ctypes import wintypes
+            user32 = ctypes.windll.user32
+            shell32 = ctypes.windll.shell32
+            
+            menu = user32.CreatePopupMenu()
+            user32.AppendMenuW(menu, 0x00000000, 1, "显示解锁界面")  # MF_STRING
+            user32.AppendMenuW(menu, 0x00000000, 2, "退出")
+            
+            pt = wintypes.POINT()
+            pt.x = x
+            pt.y = y
+            user32.SetCursorPos(pt.x, pt.y)
+            user32.SetForegroundWindow(0)
+            user32.TrackPopupMenuW(menu, 0x00000040, pt.x, pt.y, 0, 0, None)
+            user32.DestroyMenu(menu)
+        except Exception as err:
+            log(f"tray menu callback failed: {err!r}")
+
+
+class TrayIconHandler:
+    """纯 Win32 API 系统托盘图标（带右键菜单）"""
+    
+    WM_USER = 0x0400
+    WM_RBUTTONUP = 0x0205
+    WM_LBUTTONUP = 0x0202
+    WM_COMMAND = 0x0111
+    ID_UNLOCK = 1
+    ID_EXIT = 2
+    
+    class MSG(ctypes.Structure):
+        _fields_ = [
+            ("hwnd", wintypes.HWND),
+            ("message", wintypes.UINT),
+            ("wParam", wintypes.WPARAM),
+            ("lParam", wintypes.LPARAM),
+            ("time", wintypes.DWORD),
+            ("pt", wintypes.POINT),
+        ]
+    
+    def __init__(self, icon_path, unlock_callback, exit_callback):
+        self.hwnd = None
+        self.icon_path = str(icon_path)
+        self.unlock_callback = unlock_callback
+        self.exit_callback = exit_callback
+        self._nid = None
+        self._user32 = ctypes.windll.user32
+        self._shell32 = ctypes.windll.shell32
+        
+    def create(self):
+        """创建托盘图标"""
+        try:
+            # 定义 WNDCLASSW 结构体
+            class WNDCLASSW(ctypes.Structure):
+                _fields_ = [
+                    ("style", ctypes.c_uint),
+                    ("lpfnWndProc", ctypes.c_void_p),
+                    ("cbClsExtra", ctypes.c_int),
+                    ("cbWndExtra", ctypes.c_int),
+                    ("hInstance", ctypes.c_void_p),
+                    ("hIcon", ctypes.c_void_p),
+                    ("hCursor", ctypes.c_void_p),
+                    ("hbrBackground", ctypes.c_void_p),
+                    ("lpszMenuName", ctypes.c_wchar_p),
+                    ("lpszClassName", ctypes.c_wchar_p),
+                ]
+            
+            class_name = ctypes.c_wchar_p("TerraLockTrayClass")
+            wc = WNDCLASSW()
+            wc.style = 0
+            wc.lpfnWndProc = 0
+            wc.cbClsExtra = 0
+            wc.cbWndExtra = 0
+            wc.hInstance = 0
+            wc.hIcon = 0
+            wc.hCursor = 0
+            wc.hbrBackground = 0
+            wc.lpszMenuName = 0
+            wc.lpszClassName = class_name
+            result = self._user32.RegisterClassW(ctypes.byref(wc))
+            if result == 0:
+                log("tray icon: RegisterClassW failed")
+                return False
+            
+            self.hwnd = self._user32.CreateWindowExW(
+                0, class_name, ctypes.c_wchar_p(""),
+                0, 0, 0, 0, 0,
+                0, 0, 0, 0
+            )
+            if not self.hwnd:
+                log("tray icon: create window failed")
+                return False
+            
+            # 加载图标
+            IMAGE_ICON = 1
+            LR_LOADFROMFILE = 0x00000010
+            hIcon = self._user32.LoadImageW(
+                0, self.icon_path,
+                IMAGE_ICON, 0, 0, LR_LOADFROMFILE
+            )
+            
+            if not hIcon:
+                log("tray icon: load image failed")
+                return False
+            
+            # 注册 NID
+            nid = self._NOTIFY_ICON_DATA()
+            nid.cbSize = ctypes.sizeof(self._NOTIFY_ICON_DATA)
+            nid.hwnd = self.hwnd
+            nid.uId = 1
+            nid.uFlags = 0x0003 | 0x0001  # NIF_ICON | NIF_TIP | NIF_MESSAGE
+            nid.uCallbackMessage = self.WM_USER
+            nid.hIcon = hIcon
+            nid.szTip = f"{APP_NAME}\0".encode('utf-16-le')[:256]
+            
+            result = self._shell32.Shell_NotifyIconW(0x0001, ctypes.byref(nid))  # NIM_ADD
+            if result:
+                self._nid = nid
+                log(f"tray icon created from {self.icon_path}")
+                return True
+            else:
+                log("tray icon Shell_NotifyIcon failed")
+                return False
+                
+        except Exception as err:
+            log(f"tray icon create error: {err!r}")
+            return False
+    
+    def show_context_menu(self):
+        """显示右键菜单"""
+        try:
+            menu = self._user32.CreatePopupMenu()
+            self._user32.AppendMenuW(menu, 0x00000000, self.ID_UNLOCK, "显示解锁界面")
+            self._user32.AppendMenuW(menu, 0x00000400, self.ID_EXIT, "退出")  # MF_SEPARATOR
+            
+            pt = wintypes.POINT()
+            self._user32.GetCursorPos(ctypes.byref(pt))
+            self._user32.SetCursorPos(pt.x, pt.y)
+            self._user32.SetForegroundWindow(self.hwnd)
+            self._user32.TrackPopupMenuW(menu, 0x00000040, pt.x, pt.y, 0, self.hwnd, None)
+            self._user32.DestroyMenu(menu)
+        except Exception as err:
+            log(f"tray menu show error: {err!r}")
+    
+    def handle_message(self, msg, wParam, lParam):
+        """处理 Windows 消息"""
+        if msg == self.WM_RBUTTONUP and lParam == self.WM_RBUTTONUP:
+            self.show_context_menu()
+            return True
+        if msg == self.WM_COMMAND:
+            if wParam == self.ID_UNLOCK:
+                try:
+                    self.unlock_callback()
+                except Exception as err:
+                    log(f"tray unlock failed: {err!r}")
+            elif wParam == self.ID_EXIT:
+                try:
+                    self.exit_callback()
+                except Exception as err:
+                    log(f"tray exit failed: {err!r}")
+            return True
+        return False
+    
+    def destroy(self):
+        """销毁托盘图标"""
+        if self._nid and self.hwnd:
+            try:
+                self._shell32.Shell_NotifyIconW(0x0002, ctypes.byref(self._nid))  # NIM_DELETE
+                self._user32.DestroyWindow(self.hwnd)
+                self._nid = None
+                log("tray icon removed")
+            except Exception as err:
+                log(f"tray icon destroy error: {err!r}")
+
+
+def _setup_tray_icon(api, controller) -> None:
+    """创建系统托盘图标（极简 Win32 API）"""
+    try:
+        icon_path = resource_dir() / "TerraLock.ico"
+        if not icon_path.exists():
+            return
+        
+        # 创建隐藏窗口（使用已有窗口类 "Shell_TrayWnd" 的子窗口）
+        user32 = ctypes.windll.user32
+        shell32 = ctypes.windll.shell32
+        
+        # 直接用 existing 窗口类创建托盘宿主
+        hwnd = user32.CreateWindowExW(0, "Button", None, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+        if not hwnd:
+            log("tray icon: create window failed, skipping")
+            return
+        
+        # 加载图标
+        IMAGE_ICON = 1
+        LR_LOADFROMFILE = 0x00000010
+        hIcon = user32.LoadImageW(0, str(icon_path), IMAGE_ICON, 0, 0, LR_LOADFROMFILE)
+        if not hIcon:
+            log("tray icon: load image failed, skipping")
+            return
+        
+        # NID 结构体
+        class NID(ctypes.Structure):
+            _fields_ = [
+                ("cbSize", ctypes.c_uint),
+                ("hwnd", ctypes.c_void_p),
+                ("uId", ctypes.c_uint),
+                ("uFlags", ctypes.c_uint),
+                ("uCallbackMessage", ctypes.c_uint),
+                ("hIcon", ctypes.c_void_p),
+                ("szTip", ctypes.c_char * 128),
+                ("dwState", ctypes.c_uint),
+                ("dwStateMask", ctypes.c_uint),
+                ("szInfo", ctypes.c_char * 256),
+                ("uVersion", ctypes.c_uint),
+                ("szInfoTitle", ctypes.c_char * 64),
+                ("dwInfoFlags", ctypes.c_uint),
+                ("guidItem", ctypes.c_char * 16),
+                ("hIcon2", ctypes.c_void_p),
+            ]
+        
+        nid = NID()
+        nid.cbSize = ctypes.sizeof(NID)
+        nid.hwnd = hwnd
+        nid.uId = 1
+        nid.uFlags = 0x0003 | 0x0001  # NIF_ICON | NIF_TIP
+        nid.uCallbackMessage = 0x0400
+        nid.hIcon = hIcon
+        nid.szTip = f"{APP_NAME}\0".encode('utf-16-le')[:256]
+        
+        if shell32.Shell_NotifyIconW(0x0001, ctypes.byref(nid)):  # NIM_ADD
+            log(f"tray icon created from {icon_path}")
+        else:
+            log("tray icon Shell_NotifyIcon failed, skipping")
+    except Exception as err:
+        log(f"tray icon setup error (non-fatal): {err!r}")
 
 
 # ============================================================
@@ -1080,6 +1359,11 @@ def run() -> None:
     api.window = window
     controller.bind_window(window)
     _STATE.update(window=window, locker=locker, api=api, controller=controller)
+
+    # 设置窗口图标
+    _setup_window_icon(window)
+    # 启动系统托盘
+    _setup_tray_icon(api, controller)
 
     locker.start()
     threading.Thread(target=watch_relock_event, args=(api, locker), daemon=True,
