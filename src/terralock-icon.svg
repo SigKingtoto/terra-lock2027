@@ -1,44 +1,65 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
   <defs>
+    <!-- 背景渐变：深靛蓝到暗紫 -->
     <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#0a1628"/>
-      <stop offset="100%" stop-color="#02060b"/>
+      <stop offset="0%" stop-color="#0d1b3e"/>
+      <stop offset="100%" stop-color="#050a18"/>
     </linearGradient>
-    <linearGradient id="globe" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#45e6ff"/>
-      <stop offset="100%" stop-color="#0d94a8"/>
+    <!-- 锁身渐变：鲜青色到亮青 -->
+    <linearGradient id="lockBody" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#00f5d4"/>
+      <stop offset="100%" stop-color="#00b4d8"/>
     </linearGradient>
-    <filter id="glow">
-      <feGaussianBlur stdDeviation="1.5" result="blur"/>
+    <!-- 锁钩渐变：亮青到蓝紫 -->
+    <linearGradient id="lockHook" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#74c0fc"/>
+      <stop offset="100%" stop-color="#00b4d8"/>
+    </linearGradient>
+    <!-- 发光滤镜 -->
+    <filter id="glow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="2" result="blur"/>
       <feMerge>
         <feMergeNode in="blur"/>
         <feMergeNode in="SourceGraphic"/>
       </feMerge>
     </filter>
+    <filter id="softGlow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="3" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <!-- 圆角矩形裁剪 -->
+    <clipPath id="roundRect">
+      <rect width="64" height="64" rx="14"/>
+    </clipPath>
   </defs>
   
-  <!-- 背景圆角矩形 -->
-  <rect width="64" height="64" rx="14" fill="url(#bg)"/>
+  <!-- 背景 -->
+  <rect width="64" height="64" rx="14" fill="url(#bg)" clip-path="url(#roundRect)"/>
   
-  <!-- 地球轮廓 -->
-  <circle cx="28" cy="28" r="18" fill="none" stroke="url(#globe)" stroke-width="1.8" filter="url(#glow)"/>
+  <!-- 装饰：外围光晕环 -->
+  <circle cx="32" cy="32" r="24" fill="none" stroke="#00b4d8" stroke-width="1" opacity="0.15" filter="url(#softGlow)"/>
+  <circle cx="32" cy="32" r="20" fill="none" stroke="#00f5d4" stroke-width="0.8" opacity="0.2" filter="url(#glow)"/>
   
-  <!-- 经线 -->
-  <ellipse cx="28" cy="28" rx="8" ry="18" fill="none" stroke="url(#globe)" stroke-width="1" opacity="0.6"/>
-  <ellipse cx="28" cy="28" rx="18" ry="8" fill="none" stroke="url(#globe)" stroke-width="1" opacity="0.6"/>
-  <path d="M10 28h36" stroke="url(#globe)" stroke-width="1" opacity="0.6"/>
+  <!-- 锁身（圆角矩形） -->
+  <rect x="20" y="28" width="24" height="19" rx="4" fill="url(#lockBody)" filter="url(#glow)" opacity="0.95"/>
   
-  <!-- 锁图标（叠加在地球右下） -->
-  <g transform="translate(32, 32)">
-    <!-- 锁身 -->
-    <rect x="-7" y="-2" width="14" height="11" rx="2" fill="#45e6ff" opacity="0.9"/>
-    <!-- 锁钩 -->
-    <path d="M-4,-2 L-4,-6 A4,4 0 0,1 4,-6 L4,-2" fill="none" stroke="#45e6ff" stroke-width="1.8" stroke-linecap="round"/>
-    <!-- 锁孔 -->
-    <circle cx="0" cy="3.5" r="1.5" fill="#02060b"/>
-  </g>
+  <!-- 锁钩（拱形） -->
+  <path d="M25 28 L25 22 A7,7 0 0,1 39 22 L39 28" fill="none" stroke="url(#lockHook)" stroke-width="3" stroke-linecap="round" filter="url(#glow)"/>
   
-  <!-- 光晕装饰 -->
-  <circle cx="48" cy="16" r="2" fill="#9af7ff" opacity="0.4"/>
-  <circle cx="14" cy="42" r="1.2" fill="#9af7ff" opacity="0.3"/>
+  <!-- 锁孔（圆形 + 竖条） -->
+  <circle cx="32" cy="36" r="2.5" fill="#050a18" opacity="0.9"/>
+  <rect x="31.5" y="36" width="1" height="5" rx="0.5" fill="#050a18" opacity="0.9"/>
+  
+  <!-- 高光装饰点 -->
+  <circle cx="48" cy="16" r="2" fill="#00f5d4" opacity="0.6" filter="url(#glow)"/>
+  <circle cx="16" cy="44" r="1.5" fill="#74c0fc" opacity="0.5"/>
+  <circle cx="50" cy="40" r="1" fill="#00b4d8" opacity="0.4"/>
+  <circle cx="14" cy="20" r="1.2" fill="#00f5d4" opacity="0.35"/>
+  
+  <!-- 内部装饰线条（科技感六边形） -->
+  <polygon points="32,10 39,14 39,22 32,26 25,22 25,14" fill="none" stroke="#74c0fc" stroke-width="0.5" opacity="0.2"/>
+  <polygon points="32,12 37,15 37,21 32,24 27,21 27,15" fill="none" stroke="#00f5d4" stroke-width="0.4" opacity="0.15"/>
 </svg>
